@@ -8,5 +8,12 @@ __pycache__
 
 /logs/
 
+# Pipeline run artifacts and local MLflow store (commit a trimmed example run
+# with `git add -f` for the deliverable if needed).
+/runs/
+/mlruns/
+/mlartifacts/
+/mlflow.db
+
 mini-swe-agent/
 SWE-bench/

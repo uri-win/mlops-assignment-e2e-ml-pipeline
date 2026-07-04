@@ -1,0 +1,8 @@
+# Extended Airflow image: the stock image plus the Docker provider, so the DAG
+# can orchestrate steps with DockerOperator. Building a custom image is the
+# recommended practice over _PIP_ADDITIONAL_REQUIREMENTS.
+FROM apache/airflow:3.2.2
+
+# Provider brings the DockerOperator + the docker Python SDK used to talk to
+# the host daemon (mounted socket).
+RUN pip install --no-cache-dir apache-airflow-providers-docker

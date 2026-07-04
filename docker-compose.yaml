@@ -1,0 +1,209 @@
+# Local Airflow (LocalExecutor) + MLflow deployment for the coding-agent
+# evaluation pipeline. Adapted from the official Apache Airflow 3.2.2
+# docker-compose template.
+#
+# WARNING: for local development / learning, NOT a production deployment (no
+# security hardening). See:
+# https://airflow.apache.org/docs/apache-airflow/stable/howto/docker-compose/index.html
+#
+# The evaluate_agent DAG runs each step with DockerOperator, launching the
+# runner image (mlops-pipeline:latest, built by the `mlflow` service) on the
+# host Docker daemon via the mounted socket. Those step containers also spawn
+# SWE-bench containers on the same host daemon (Docker-out-of-Docker).
+---
+x-airflow-common:
+  &airflow-common
+  # NOTE: the image is built by a single service (airflow-init) below, not
+  # here in the shared anchor -- otherwise every airflow service becomes a
+  # build target for the same tag and they race to export it ("already
+  # exists") under the Bake builder. All other services just reference it.
+  image: ${AIRFLOW_IMAGE_NAME:-mlops-airflow:latest}
+  env_file:
+    - .env
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${FERNET_KEY:-}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-dev-insecure-jwt-secret}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    # --- consumed by the evaluate_agent DAG (DockerOperator wiring) ---
+    # Host absolute path of this repo, so bind mounts for step containers use
+    # host paths (they run on the host daemon, not inside the compose network).
+    HOST_PROJECT_DIR: ${HOST_PROJECT_DIR:-${PWD}}
+    PIPELINE_IMAGE: ${PIPELINE_IMAGE:-mlops-pipeline:latest}
+    COMPOSE_NETWORK: ${COMPOSE_NETWORK:-mlops-net}
+    MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+    MLFLOW_EXPERIMENT: ${MLFLOW_EXPERIMENT:-swebench-eval}
+    NEBIUS_API_KEY: ${NEBIUS_API_KEY:-}
+  volumes:
+    - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
+    - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+    - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
+    - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks:
+    - mlops-net
+  depends_on:
+    &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    networks:
+      - mlops-net
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  # MLflow tracking server. Also builds the runner image (mlops-pipeline:latest)
+  # that the DAG's DockerOperator tasks reuse, guaranteeing matching versions.
+  mlflow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${PIPELINE_IMAGE:-mlops-pipeline:latest}
+    command:
+      - uv
+      - run
+      - --no-sync
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --artifacts-destination
+      - /mlflow/artifacts
+      - --serve-artifacts
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    networks:
+      - mlops-net
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # LocalExecutor runs tasks in the scheduler process, so this is the service
+  # that needs the Docker socket (and docker-group access on Linux) to launch
+  # DockerOperator step containers.
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    group_add:
+      - ${DOCKER_GID:-999}
+    volumes:
+      - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
+      - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+      - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
+      - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type TriggererJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-init:
+    <<: *airflow-common
+    # The single build definition for the airflow image (see anchor note).
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/{logs,dags,plugins,config}
+        /entrypoint airflow version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+    user: "0:0"
+
+networks:
+  mlops-net:
+    name: mlops-net
+
+volumes:
+  postgres-db-volume:
+  mlflow-data:
