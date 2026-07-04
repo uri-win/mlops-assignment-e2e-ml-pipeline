@@ -1,0 +1,26 @@
+{
+  "total_instances": 500,
+  "submitted_instances": 3,
+  "completed_instances": 3,
+  "resolved_instances": 1,
+  "unresolved_instances": 2,
+  "empty_patch_instances": 0,
+  "error_instances": 0,
+  "resolved_rate": 0.3333,
+  "agent_total_cost": 0.0,
+  "agent_api_calls": 128,
+  "trajectories": 3,
+  "resolved_ids": [
+    "astropy__astropy-12907"
+  ],
+  "unresolved_ids": [
+    "astropy__astropy-13033",
+    "astropy__astropy-13236"
+  ],
+  "submitted_ids": [
+    "astropy__astropy-12907",
+    "astropy__astropy-13033",
+    "astropy__astropy-13236"
+  ],
+  "error_ids": []
+}

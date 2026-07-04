@@ -1,0 +1,12 @@
+{
+  "run_id": "verified-test-20260704T113819",
+  "subset": "verified",
+  "split": "test",
+  "workers": 3,
+  "model": "nebius/moonshotai/Kimi-K2.6",
+  "task_slice": "0:3",
+  "cost_limit": 0.0,
+  "dataset_name": "princeton-nlp/SWE-bench_Verified",
+  "model_sanitized": "nebius__moonshotai__Kimi-K2.6",
+  "created_at": "2026-07-04T11:38:22.686928+00:00"
+}
