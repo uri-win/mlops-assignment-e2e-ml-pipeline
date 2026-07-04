@@ -78,6 +78,13 @@ services:
       context: .
       dockerfile: Dockerfile
     image: ${PIPELINE_IMAGE:-mlops-pipeline:latest}
+    environment:
+      # MLflow 3 rejects requests whose Host header isn't allow-listed (DNS
+      # rebinding protection). Setting this REPLACES the built-in defaults, so
+      # it must cover every way the server is reached: `mlflow:5000` from the
+      # DAG step containers on the compose network, and localhost from the UI /
+      # healthcheck. Override via .env if you expose it under another host.
+      MLFLOW_SERVER_ALLOWED_HOSTS: ${MLFLOW_SERVER_ALLOWED_HOSTS:-mlflow:5000,mlflow,localhost:5000,127.0.0.1:5000,localhost,127.0.0.1}
     command:
       - uv
       - run
